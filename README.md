@@ -66,7 +66,10 @@ Plus some quality-of-life extras:
   fill slots too, so pressing it twice adds nothing the second time. Each rack
   gets boxes of the size it holds. Only racks with a label are restocked. An
   emptied rack keeps its label, so it still gets filled; right-click a rack to
-  clear its label and it's left alone.
+  clear its label and it's left alone. Each shop app fills only what it sells:
+  the main app its items, the board game app its board games, and a shop app
+  another mod adds (the supplier shops that Enhanced Prefab Loader content
+  mods open from QOL ShopOS or Phone Overhaul) the items of that shop.
 
 Press **F8** in game for a settings panel covering every option below. Changes
 save to the config file straight away and take effect live.

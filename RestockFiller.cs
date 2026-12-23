@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -35,12 +36,13 @@ namespace KitsunePricer
     /// Boxes go in through RestockItemScreen.AddToCartForCheckout, the call the
     /// card's own add-to-cart dialog makes, so the cart total, badge and checkout
     /// all behave as if they had been added by hand. Each app only fills the items
-    /// it sells: the board game app its board games, the main app the rest.
+    /// it sells: the board game app its board games, the main app the rest, and
+    /// a shop app another mod adds the items on its own pages.
     /// </summary>
     internal static class RestockFiller
     {
         private const string ButtonName = "KitsuneRestockLowBtn";
-        private const string Caption = "Restock Low";
+        internal const string Caption = "Restock Low";
 
         /// <summary>Harmony postfix on RestockItemScreen.Init. Also runs for the board game app.</summary>
         public static void AfterInit(RestockItemScreen __instance)
@@ -67,20 +69,37 @@ namespace KitsunePricer
 
         // ---------------------------------------------------------------- filling
 
-        private static void OnPress(RestockItemScreen screen, TextMeshProUGUI label)
+        internal static void OnPress(RestockLowClick button, TextMeshProUGUI label)
         {
+            // The screen is looked up at press time, from wherever this button
+            // is now, so a copy of the app made by another mod fills its own
+            // screen and not the one the button was first made on.
+            var screen = button.GetComponentInParent<RestockItemScreen>(true);
+
             string result;
-            try
+            if (screen == null)
             {
-                result = FillCart(screen);
+                result = "Not here";
+                Plugin.DiagOnce("restock-no-screen", "restock low: pressed outside a restock app, at " + PathOf(button.transform));
             }
-            catch (Exception ex)
+            else
             {
-                result = "Failed";
-                Plugin.DiagOnce("restock-fill", "restock low fill threw: " + ex);
+                try
+                {
+                    result = FillCart(screen);
+                }
+                catch (Exception ex)
+                {
+                    result = "Failed";
+                    Plugin.DiagOnce("restock-fill", "restock low fill threw: " + ex);
+                }
+                if (Plugin.DebugLogging.Value)
+                    Plugin.Diag($"restock low: pressed on {screen.GetType().Name} at {PathOf(screen.transform)}: {result}");
             }
 
-            if (label != null) screen.StartCoroutine(Flash(label, result));
+            // On the button itself: it was just clicked, so it is active, which
+            // a screen another mod copied may not be.
+            if (label != null) button.StartCoroutine(Flash(label, result));
 
             // A clicked Button stays selected, and so tinted, until something else
             // is clicked. The game's tabs don't linger like that; neither should this.
@@ -92,8 +111,8 @@ namespace KitsunePricer
         {
             if (!Plugin.Ready || !GameScene.Ready) return "Not ready";
 
-            var data = CSingleton<InventoryBase>.Instance.m_StockItemData_SO.m_RestockDataList;
-            var shown = ShownItemTypes(screen);
+            var sold = SoldHere(screen);
+            if (sold.Count == 0) return "No items";
             var slots = EmptyRackSlots();
             if (slots.Count == 0) return "No racks";
             var loose = LooseBoxes();
@@ -103,17 +122,17 @@ namespace KitsunePricer
             bool full = false;
 
             // In restock list order, so the cart reads like the app does.
-            for (int i = 0; i < data.Count; i++)
+            foreach (var entry in sold)
             {
-                var key = (data[i].itemType, data[i].isBigBox);
-                if (!shown.Contains(key.Item1) || !done.Add(key)) continue;
+                var key = (entry.data.itemType, entry.data.isBigBox);
+                if (!done.Add(key)) continue;
                 if (!slots.TryGetValue(key, out int empty)) continue;
 
                 loose.TryGetValue(key, out int outInShop);
-                int boxes = empty - outInShop - InCart(screen, data, key);
+                int boxes = empty - outInShop - InCart(screen, sold, key);
                 if (boxes <= 0) continue;
 
-                int index = PickBox(data, key);
+                int index = PickBox(sold, key);
                 if (index < 0) continue;
 
                 // A new cart line needs a free checkout row, or the checkout
@@ -198,11 +217,85 @@ namespace KitsunePricer
             return loose;
         }
 
-        private static HashSet<EItemType> ShownItemTypes(RestockItemScreen screen)
+        // ------------------------------------------------------- what an app sells
+
+        /// <summary>
+        /// The restock entries the pressed app sells, lowest index first.
+        ///
+        /// The game's two apps fill their pages from the game's shown lists. A
+        /// shop app another mod adds fills its pages itself, from items the
+        /// shown lists never hold, so it is asked what it shows instead.
+        ///
+        /// Entries are always read through the game's own methods, never from
+        /// m_RestockDataList directly. Enhanced Prefab Loader keeps the items of
+        /// its content mods outside that list and rewrites the game's code to
+        /// see them after its end; a plugin's own read of the list stops at the
+        /// last base game item.
+        /// </summary>
+        private static List<(int index, RestockData data)> SoldHere(RestockItemScreen screen)
+        {
+            List<int> indexes;
+            string source;
+
+            var filledBy = PageFillerOf(screen);
+            if (filledBy == typeof(RestockItemBoardGameScreen))
+            {
+                indexes = ShownIndexes(boardGames: true);
+                source = "the game's board game list";
+            }
+            else if (filledBy == null || filledBy == typeof(RestockItemScreen))
+            {
+                indexes = ShownIndexes(boardGames: false);
+                source = "the game's shown lists";
+            }
+            else
+            {
+                indexes = PagedIndexes(screen);
+                source = "its own pages";
+                if (indexes == null)
+                {
+                    indexes = PanelIndexes(screen);
+                    source = "its open page";
+                }
+            }
+
+            indexes.Sort();
+            var sold = new List<(int, RestockData)>();
+            foreach (int index in indexes)
+            {
+                var data = Entry(index);
+                if (data != null && data.itemType != EItemType.None) sold.Add((index, data));
+            }
+
+            if (Plugin.DebugLogging.Value)
+                Plugin.Diag($"restock low: {screen.GetType().Name} sells {sold.Count} entries, from {source}" +
+                            (sold.Count > 0 ? $" (index {sold[0].Item1} to {sold[sold.Count - 1].Item1})" : ""));
+            return sold;
+        }
+
+        /// <summary>
+        /// The class whose code fills this screen's pages: the game's for its own
+        /// two apps and for any copy that only restyles them, another mod's when
+        /// the screen lists its own items.
+        /// </summary>
+        private static Type PageFillerOf(RestockItemScreen screen)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            try
+            {
+                return screen.GetType().GetMethod("EvaluateRestockItemPanelUI", flags, null, new[] { typeof(int) }, null)?.DeclaringType;
+            }
+            catch (AmbiguousMatchException)
+            {
+                return null;
+            }
+        }
+
+        private static List<int> ShownIndexes(bool boardGames)
         {
             var so = CSingleton<InventoryBase>.Instance.m_StockItemData_SO;
             var shown = new HashSet<EItemType>();
-            if (screen is RestockItemBoardGameScreen)
+            if (boardGames)
             {
                 shown.UnionWith(so.m_ShownBoardGameItemType);
             }
@@ -213,16 +306,91 @@ namespace KitsunePricer
                 shown.UnionWith(so.m_ShownFigurineItemType);
             }
             shown.Remove(EItemType.None);
-            return shown;
+
+            var indexes = new List<int>();
+            foreach (var itemType in shown)
+                indexes.AddRange(InventoryBase.GetRestockDataIndexList(itemType));
+            return indexes;
+        }
+
+        /// <summary>
+        /// Every item of the shop open on Enhanced Prefab Loader's shop screen.
+        /// That one screen serves all the shop apps its content mods add, and
+        /// keeps the open shop's items in a private list of pages (packs,
+        /// accessories, figurines, all). Read by name, so that all pages count
+        /// and not only the open one. Null if the screen keeps no such list, or
+        /// keeps it some other way: the open page is used then.
+        /// </summary>
+        private static List<int> PagedIndexes(RestockItemScreen screen)
+        {
+            try
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                FieldInfo field = null;
+                for (var t = screen.GetType(); t != null && t != typeof(RestockItemScreen) && field == null; t = t.BaseType)
+                    field = t.GetField("pageItems", flags);
+                if (field == null || !(field.GetValue(screen) is IEnumerable pages)) return null;
+
+                var entries = new List<RestockData>();
+                foreach (var page in pages)
+                {
+                    if (!(page is IEnumerable<RestockData> items)) continue;
+                    foreach (var item in items)
+                        if (item != null && !entries.Contains(item)) entries.Add(item);
+                }
+
+                // An entry's index is found the way the game finds it, by item.
+                var indexes = new List<int>();
+                foreach (var entry in entries)
+                    foreach (int index in InventoryBase.GetRestockDataIndexList(entry.itemType))
+                        if (ReferenceEquals(Entry(index), entry) && !indexes.Contains(index)) indexes.Add(index);
+
+                return indexes.Count > 0 ? indexes : null;
+            }
+            catch (Exception ex)
+            {
+                Plugin.DiagOnce("restock-pages", "restock low: could not read the shop's pages, using its open page: " + ex);
+                return null;
+            }
+        }
+
+        /// <summary>The entries on the cards the screen is showing now: its open page.</summary>
+        private static List<int> PanelIndexes(RestockItemScreen screen)
+        {
+            var indexes = new List<int>();
+            var panels = screen.m_RestockItemPanelUIList;
+            if (panels == null) return indexes;
+
+            foreach (var panel in panels)
+            {
+                if (panel == null || !panel.IsActive()) continue;
+                int index = (int)panel.GetIndex();
+                if (index >= 0 && !indexes.Contains(index)) indexes.Add(index);
+            }
+            return indexes;
+        }
+
+        /// <summary>A restock entry by index, or null if the game has none there.</summary>
+        private static RestockData Entry(int index)
+        {
+            if (index < 0) return null;
+            try
+            {
+                return InventoryBase.GetRestockData(index);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return null;
+            }
         }
 
         /// <summary>Boxes of this item and size already in the cart.</summary>
-        private static int InCart(RestockItemScreen screen, List<RestockData> data, (EItemType, bool) key)
+        private static int InCart(RestockItemScreen screen, List<(int index, RestockData data)> sold, (EItemType, bool) key)
         {
             int boxes = 0;
-            for (int i = 0; i < data.Count; i++)
-                if (data[i].itemType == key.Item1 && data[i].isBigBox == key.Item2)
-                    boxes += Mathf.Max(0, screen.GetBoxCountInCart(i));
+            foreach (var entry in sold)
+                if (entry.data.itemType == key.Item1 && entry.data.isBigBox == key.Item2)
+                    boxes += Mathf.Max(0, screen.GetBoxCountInCart(entry.index));
             return boxes;
         }
 
@@ -230,15 +398,14 @@ namespace KitsunePricer
         /// The restock entry to buy from: this item in this box size, unlocked and
         /// not hidden by the prologue. -1 if it cannot be bought yet.
         /// </summary>
-        private static int PickBox(List<RestockData> data, (EItemType, bool) key)
+        private static int PickBox(List<(int index, RestockData data)> sold, (EItemType, bool) key)
         {
             bool prologue = CSingleton<CGameManager>.Instance.m_IsPrologue;
-            for (int i = 0; i < data.Count; i++)
+            foreach (var entry in sold)
             {
-                var d = data[i];
-                if (d.itemType != key.Item1 || d.isBigBox != key.Item2) continue;
-                if (prologue && !d.prologueShow) continue;
-                if (CPlayerData.GetIsItemLicenseUnlocked(i)) return i;
+                if (entry.data.itemType != key.Item1 || entry.data.isBigBox != key.Item2) continue;
+                if (prologue && !entry.data.prologueShow) continue;
+                if (CPlayerData.GetIsItemLicenseUnlocked(entry.index)) return entry.index;
             }
             return -1;
         }
@@ -308,11 +475,13 @@ namespace KitsunePricer
                 cb.m_OnPressRightEvent = new UnityEvent();
             }
 
+            // Click handlers added in code are not copied when a GameObject is
+            // copied, so a button wired here went dead in any copy of the app
+            // another mod made (PokeShop in QOL ShopOS). The component is
+            // copied with the button and wires each copy up for itself.
             foreach (var button in go.GetComponentsInChildren<Button>(true))
-            {
                 button.onClick = new Button.ButtonClickedEvent();
-                button.onClick.AddListener(() => OnPress(screen, label));
-            }
+            go.AddComponent<RestockLowClick>();
 
             Place((RectTransform)go.transform, sort, bar);
             go.SetActive(true);
@@ -431,6 +600,13 @@ namespace KitsunePricer
                 : r.anchoredPosition.x + width * (1f - r.pivot.x);
         }
 
+        private static string PathOf(Transform t)
+        {
+            var path = t.name;
+            for (var p = t.parent; p != null; p = p.parent) path = p.name + "/" + path;
+            return path;
+        }
+
         private static Transform FindDeep(Transform root, string name)
         {
             if (root.name == name) return root;
@@ -440,6 +616,27 @@ namespace KitsunePricer
                 if (found != null) return found;
             }
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Sits on the Restock Low button and wires its click. Unity copies this
+    /// component with the button but not a listener added in code, so every
+    /// copy of the button wires itself here when it wakes.
+    /// </summary>
+    internal class RestockLowClick : MonoBehaviour
+    {
+        private void Awake()
+        {
+            // A copy made while the button was showing a result would keep it.
+            var label = GetComponentInChildren<TextMeshProUGUI>(true);
+            if (label != null) label.text = RestockFiller.Caption;
+
+            foreach (var button in GetComponentsInChildren<Button>(true))
+            {
+                button.onClick = new Button.ButtonClickedEvent();
+                button.onClick.AddListener(() => RestockFiller.OnPress(this, label));
+            }
         }
     }
 }

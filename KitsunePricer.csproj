@@ -11,6 +11,11 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
+  <!-- tools/ holds test plugins with their own project files. Never part of the plugin. -->
+  <ItemGroup>
+    <Compile Remove="tools\**" />
+  </ItemGroup>
+
   <!-- Game + loader assemblies. Reference only, never copied to output. -->
   <PropertyGroup>
     <GameDir>G:\SteamLibrary\steamapps\common\TCG Card Shop Simulator</GameDir>
