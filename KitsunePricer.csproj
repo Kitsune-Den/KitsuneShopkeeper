@@ -4,12 +4,17 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>KitsunePricer</AssemblyName>
     <Product>Kitsune Shopkeeper</Product>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <LangVersion>latest</LangVersion>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <NoWarn>$(NoWarn);CS0649;CS0169</NoWarn>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
+
+  <!-- tools/ holds test plugins with their own project files. Never part of the plugin. -->
+  <ItemGroup>
+    <Compile Remove="tools\**" />
+  </ItemGroup>
 
   <!-- Game + loader assemblies. Reference only, never copied to output. -->
   <PropertyGroup>
